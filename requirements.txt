@@ -1,6 +1,6 @@
 opencv-python>=4.8.0
 mediapipe>=0.10.0
 numpy>=1.24.0
-pygame>=2.5.0
-scipy>=1.11.0
-Pillow>=10.0.0
+moderngl>=5.8.0
+# Only needed for the standalone gpu_particles.py prototype
+moderngl-window>=2.4.0

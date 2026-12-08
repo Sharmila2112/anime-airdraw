@@ -27,6 +27,62 @@ def _find_anime_html():
     return None
 
 
+# Settings the control panel may change, with a validator for each.
+# Anything else in a POST body is ignored, so a request can never overwrite
+# internal state such as `running` or the frame buffer.
+def _int_in(lo, hi):
+    return lambda v: int(v) if lo <= int(v) <= hi else None
+
+
+def _float_in(lo, hi):
+    return lambda v: float(v) if lo <= float(v) <= hi else None
+
+
+ALLOWED_SETTINGS = {
+    "color_idx": _int_in(0, 7),
+    "power_mode": _int_in(0, 4),
+    "bloom_strength": _float_in(0.0, 1.0),
+    "cam_darken": _float_in(0.1, 0.8),
+    "trail_count": _int_in(1, 8),
+    "show_fps": lambda v: v if isinstance(v, bool) else None,
+}
+
+
+def apply_settings(state, body):
+    """Validate and apply a settings dict. Returns the keys that were applied."""
+    applied = []
+    if not isinstance(body, dict):
+        return applied
+    for key, raw in body.items():
+        validator = ALLOWED_SETTINGS.get(key)
+        if validator is None:
+            continue
+        try:
+            value = validator(raw)
+        except (TypeError, ValueError):
+            continue
+        if value is not None:
+            setattr(state, key, value)
+            applied.append(key)
+    return applied
+
+
+def resolve_static_path(static_dir, url_path):
+    """Map a URL path to a file inside static_dir, or None if it escapes it."""
+    root = os.path.realpath(static_dir)
+    candidate = os.path.realpath(os.path.join(root, url_path.lstrip("/\\")))
+    if os.path.commonpath([root, candidate]) != root:
+        return None
+    return candidate
+
+
+def is_same_origin(origin, port):
+    """True when a request comes from this server's own page (or not from a browser page)."""
+    if not origin:
+        return True  # curl, scripts and same-origin navigations may omit Origin
+    return origin in (f"http://localhost:{port}", f"http://127.0.0.1:{port}")
+
+
 class WebServer:
     """HTTP server with REST API, static files, and MJPEG streaming."""
 
@@ -54,6 +110,7 @@ class WebServer:
     def _make_handler(self):
         state = self.state
         static_dir = self._static_dir
+        port = self.port
         anime_html_path = _find_anime_html()
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -61,9 +118,10 @@ class WebServer:
                 pass  # silence logs
 
             def _cors(self):
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                # The control panel is served from this same origin, so no
+                # cross-origin access is granted. (A wildcard here would let any
+                # website the user visits read and drive the local API.)
+                pass
 
             def _json_response(self, data, code=200):
                 body = json.dumps(data).encode()
@@ -171,8 +229,8 @@ class WebServer:
                 # ── Static files ──
                 if path == "/" or path == "":
                     path = "/index.html"
-                file_path = os.path.join(static_dir, path.lstrip("/"))
-                if os.path.isfile(file_path):
+                file_path = resolve_static_path(static_dir, path)
+                if file_path and os.path.isfile(file_path):
                     self._serve_file(file_path)
                 else:
                     self.send_response(404)
@@ -180,6 +238,12 @@ class WebServer:
 
             def do_POST(self):
                 path = urlparse(self.path).path
+
+                # Block cross-site requests: browsers send "simple" POSTs to
+                # localhost even when the page cannot read the response.
+                if not is_same_origin(self.headers.get("Origin"), port):
+                    self._json_response({"error": "forbidden"}, 403)
+                    return
 
                 if path == "/api/clear":
                     state.request_clear()
@@ -190,12 +254,14 @@ class WebServer:
                     self._json_response({"ok": True})
 
                 elif path == "/api/settings":
-                    length = int(self.headers.get("Content-Length", 0))
-                    body = json.loads(self.rfile.read(length)) if length else {}
-                    for key, val in body.items():
-                        if hasattr(state, key):
-                            setattr(state, key, val)
-                    self._json_response({"ok": True})
+                    try:
+                        length = int(self.headers.get("Content-Length", 0))
+                        body = json.loads(self.rfile.read(length)) if length else {}
+                    except (ValueError, UnicodeDecodeError):
+                        self._json_response({"error": "invalid JSON"}, 400)
+                        return
+                    applied = apply_settings(state, body)
+                    self._json_response({"ok": True, "applied": applied})
 
                 else:
                     self._json_response({"error": "not found"}, 404)

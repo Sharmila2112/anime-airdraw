@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anime AirDraw · Control Panel</title>
+<style>
+  :root { --bg:#0D0D14; --panel:#14141F; --btn:#1E1E2E; --fg:#C8C8D8; --dim:#70708A; --accent:#6C5CE7; --border:#2A2A3A; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  main { display:grid; grid-template-columns: 1fr 300px; gap:16px; padding:16px; min-height:100vh; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .stream { background:#000; border:1px solid var(--border); border-radius:8px; overflow:hidden; display:flex; align-items:center; justify-content:center; }
+  .stream img { width:100%; height:auto; display:block; }
+  aside { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:16px; }
+  h1 { color:var(--accent); font-size:16px; letter-spacing:.08em; margin:0 0 4px; }
+  h2 { color:var(--dim); font-size:11px; letter-spacing:.12em; margin:18px 0 8px; }
+  .status { font-family:Consolas, monospace; background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:8px 10px; }
+  .status b { color:#00C896; }
+  .colors { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .colors button { height:28px; border:2px solid transparent; border-radius:4px; cursor:pointer; }
+  .colors button.active { border-color:#fff; }
+  .modes button, .actions button { width:100%; text-align:left; background:var(--btn); color:var(--fg); border:1px solid transparent; border-radius:4px; padding:6px 10px; margin-bottom:4px; cursor:pointer; }
+  .modes button.active { border-color:var(--accent); }
+  label { display:block; margin:8px 0 2px; color:var(--dim); }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:16px; }
+  .actions button { text-align:center; }
+  .danger { color:#FF6B6B !important; }
+</style>
+</head>
+<body>
+<main>
+  <section class="stream"><img src="/api/stream" alt="Live AirDraw output"></section>
+  <aside>
+    <h1>ANIME AIRDRAW</h1>
+    <div class="status">FPS <b id="fps">--</b> · Gesture <b id="gesture">--</b></div>
+
+    <h2>DRAW COLOR</h2>
+    <div class="colors" id="colors"></div>
+
+    <h2>POWER MODE</h2>
+    <div class="modes" id="modes"></div>
+
+    <h2>SETTINGS</h2>
+    <label>Bloom <span id="bloom_v"></span></label>
+    <input id="bloom_strength" type="range" min="0" max="1" step="0.05">
+    <label>Camera darken <span id="darken_v"></span></label>
+    <input id="cam_darken" type="range" min="0.1" max="0.8" step="0.05">
+    <label>Trail density <span id="trail_v"></span></label>
+    <input id="trail_count" type="range" min="1" max="8" step="1">
+    <label><input id="show_fps" type="checkbox"> Show FPS on canvas</label>
+
+    <div class="actions">
+      <button id="clear">Clear canvas</button>
+      <button id="quit" class="danger">Quit</button>
+    </div>
+  </aside>
+</main>
+<script>
+const COLORS = ["#00FFFF","#FF5000","#5000FF","#00FF50","#FF0078","#FFC800","#0078FF","#FF1E1E"];
+const MODES = ["Lightning", "Fire", "Void", "Chakra", "Slash"];
+const $ = (id) => document.getElementById(id);
+
+const post = (path, body) => fetch(path, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: body ? JSON.stringify(body) : undefined,
+});
+const setSetting = (key, value) => post("/api/settings", { [key]: value });
+
+COLORS.forEach((hex, i) => {
+  const b = document.createElement("button");
+  b.style.background = hex;
+  b.title = `Color ${i + 1}`;
+  b.onclick = () => setSetting("color_idx", i);
+  $("colors").appendChild(b);
+});
+MODES.forEach((name, i) => {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.onclick = () => setSetting("power_mode", i);
+  $("modes").appendChild(b);
+});
+
+[["bloom_strength", "bloom_v", parseFloat], ["cam_darken", "darken_v", parseFloat], ["trail_count", "trail_v", (v) => parseInt(v, 10)]]
+  .forEach(([id, label, parse]) => {
+    $(id).oninput = (e) => { $(label).textContent = e.target.value; setSetting(id, parse(e.target.value)); };
+  });
+$("show_fps").onchange = (e) => setSetting("show_fps", e.target.checked);
+$("clear").onclick = () => post("/api/clear");
+$("quit").onclick = () => { if (confirm("Stop Anime AirDraw?")) post("/api/quit"); };
+
+let initialised = false;
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    $("fps").textContent = s.fps;
+    $("gesture").textContent = s.gesture;
+    [...$("colors").children].forEach((b, i) => b.classList.toggle("active", i === s.color_idx));
+    [...$("modes").children].forEach((b, i) => b.classList.toggle("active", i === s.power_mode));
+    if (!initialised) {
+      $("bloom_strength").value = s.bloom_strength; $("bloom_v").textContent = s.bloom_strength;
+      $("cam_darken").value = s.cam_darken;         $("darken_v").textContent = s.cam_darken;
+      $("trail_count").value = s.trail_count;       $("trail_v").textContent = s.trail_count;
+      $("show_fps").checked = s.show_fps;
+      initialised = true;
+    }
+  } catch (_) { /* app stopped */ }
+}
+setInterval(refresh, 500);
+refresh();
+</script>
+</body>
+</html>
